@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { Building2, Rocket, Sparkles, Palette, Ban } from "lucide-react";
+import { Building2, Rocket, Palette, Ban } from "lucide-react";
 import { api } from "../api.ts";
 import { Field } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
@@ -42,9 +42,7 @@ export default function Onboarding({ hasOrgs }: { hasOrgs: boolean }) {
     <div className="flex min-h-full items-start justify-center px-4 py-8 sm:items-center">
       <form onSubmit={submit} className="card anim-in w-full max-w-xl space-y-5 p-5 sm:p-7">
         <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent/20 text-accent ring-1 ring-inset ring-accent/40">
-            <Sparkles size={22} />
-          </span>
+          <img src="/logo.svg" alt="OrchestrAI" className="h-11 w-11" />
           <div>
             <h1 className="text-xl font-semibold tracking-tight">{hasOrgs ? "Nouvelle organisation" : "Bienvenue sur OrchestrAI"}</h1>
             <p className="text-sm text-muted">Une organisation d'agents IA dont vous êtes le Conseil.</p>

@@ -148,7 +148,10 @@ function SidebarContent() {
           </div>
         )}
         <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold tracking-wide text-faint">OrchestrAI</span>
+          <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-faint">
+            <img src="/logo.svg" alt="" className="h-4 w-4" />
+            OrchestrAI
+          </span>
           <LiveBadge />
         </div>
       </div>

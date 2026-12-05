@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/brand/logo.svg" alt="Logo OrchestrAI : un violon dont l'archet se ramifie en organigramme" width="140" />
+
 # OrchestrAI
 
 **Montez une organisation d'agents IA, donnez-leur des tâches, regardez-les travailler.**
