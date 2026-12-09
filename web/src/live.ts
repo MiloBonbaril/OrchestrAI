@@ -29,19 +29,19 @@ function emit(e: AppLiveEvent) {
 }
 
 /** Opens the SSE stream for an org. Returns a closer. */
-export function openLive(orgId: string): () => void {
+export function openLive(orgId: string | null): () => void {
   let es: EventSource | null = null;
   let dropped = false;
   let closed = false;
 
   const connect = () => {
     if (closed) return;
-    es = new EventSource(`/api/events?orgId=${encodeURIComponent(orgId)}`);
+    es = new EventSource(orgId ? `/api/events?orgId=${encodeURIComponent(orgId)}` : "/api/events?orgId=*");
     es.onopen = () => {
       setConnected(true);
       if (dropped) {
         dropped = false;
-        emit({ type: "resync", orgId, data: null });
+        emit({ type: "resync", orgId: orgId ?? "*", data: null });
       }
     };
     es.onerror = () => {
@@ -90,9 +90,9 @@ export function useLiveEvent(handler: Listener, types?: readonly LiveType[]) {
 }
 
 /** Opens the stream for the lifetime of the calling component. */
-export function useLiveConnection(orgId: string | undefined) {
+export function useLiveConnection(orgId: string | undefined | null) {
   useEffect(() => {
-    if (!orgId) return;
+    if (orgId === undefined) return;
     return openLive(orgId);
   }, [orgId]);
 }

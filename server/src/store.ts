@@ -1,12 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { db, tx } from "./db.ts";
 import { publish } from "./bus.ts";
+import { config } from "./config.ts";
 import { TASK_STATUSES } from "../../shared/types.ts";
 import type {
   Activity,
   Agent,
   AppliedAction,
   Approval,
+  ApprovalMode,
   Conversation,
   Message,
   Org,
@@ -15,6 +17,8 @@ import type {
   Run,
   RunDetail,
   RunEvent,
+  RunEventKind,
+  SessionMode,
   Task,
   TaskComment,
   TaskDetail,
@@ -35,6 +39,7 @@ export class HttpError extends Error {
 
 export const now = () => new Date().toISOString();
 export const newId = () => randomUUID();
+const newToken = () => `oai_${randomBytes(24).toString("base64url")}`;
 
 // ---------- mappers ----------
 
@@ -46,6 +51,8 @@ const toOrg = (r: Row): Org => ({
   paused: !!r.paused,
   requireHireApproval: !!r.require_hire_approval,
   maxRunsPerAgentPerHour: r.max_runs_per_agent_per_hour,
+  networkAccess: !!r.network_access,
+  approvalMode: r.approval_mode === "board" ? "board" : "autonomous",
   createdAt: r.created_at,
 });
 
@@ -64,6 +71,16 @@ const toAgent = (r: Row): Agent => ({
   avatar: r.avatar,
   color: r.color,
   status: r.status,
+  sessionMode: r.session_mode === "fresh" ? "fresh" : "persistent",
+  session: r.thread_id
+    ? {
+        threadId: r.thread_id,
+        contextTokens: r.context_tokens ?? null,
+        contextWindow: r.context_window ?? null,
+        turns: r.thread_turns ?? 0,
+        startedAt: r.thread_started_at ?? r.updated_at,
+      }
+    : null,
   lastRunAt: r.last_run_at ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -114,6 +131,8 @@ const toRun = (r: Row): Run => ({
   error: r.error ?? null,
   actions: JSON.parse(r.actions || "[]"),
   usage: r.usage ? JSON.parse(r.usage) : null,
+  threadId: r.thread_id ?? null,
+  steers: r.steers ?? 0,
   startedAt: r.started_at ?? null,
   finishedAt: r.finished_at ?? null,
   createdAt: r.created_at,
@@ -139,17 +158,19 @@ const toActivity = (r: Row): Activity => ({
   createdAt: r.created_at,
 });
 
-const toApproval = (r: Row): Approval => ({
-  id: r.id,
-  orgId: r.org_id,
-  type: r.type,
-  requestedBy: r.requested_by,
-  payload: JSON.parse(r.payload),
-  reason: r.reason,
-  status: r.status,
-  createdAt: r.created_at,
-  decidedAt: r.decided_at ?? null,
-});
+const toApproval = (r: Row): Approval =>
+  ({
+    id: r.id,
+    orgId: r.org_id,
+    type: r.type,
+    requestedBy: r.requested_by,
+    runId: r.run_id ?? null,
+    payload: JSON.parse(r.payload),
+    reason: r.reason,
+    status: r.status,
+    createdAt: r.created_at,
+    decidedAt: r.decided_at ?? null,
+  }) as Approval;
 
 const one = (sql: string, ...p: any[]) => db.prepare(sql).get(...p) as Row | undefined;
 const all = (sql: string, ...p: any[]) => db.prepare(sql).all(...p) as Row[];
@@ -199,7 +220,10 @@ export function createOrg(input: { name: string; mission?: string; prefix?: stri
   if (!name) throw new HttpError(400, "le nom est requis");
   const prefix = (input.prefix?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || derivePrefix(name)).slice(0, 8);
   const id = newId();
-  run("INSERT INTO orgs (id, name, prefix, mission, created_at) VALUES (?,?,?,?,?)", id, name, prefix, input.mission ?? "", now());
+  run(
+    "INSERT INTO orgs (id, name, prefix, mission, network_access, created_at) VALUES (?,?,?,?,?,?)",
+    id, name, prefix, input.mission ?? "", config.network ? 1 : 0, now(),
+  );
   const org = getOrg(id);
   logActivity(id, BOARD, "org.created", "org", id, name);
   publish("org.updated", id, org);
@@ -214,6 +238,8 @@ export function updateOrg(id: string, patch: Partial<Org>): Org {
     paused: ["paused", (v) => (v ? 1 : 0)],
     requireHireApproval: ["require_hire_approval", (v) => (v ? 1 : 0)],
     maxRunsPerAgentPerHour: ["max_runs_per_agent_per_hour", (v) => Math.max(1, Math.floor(Number(v) || 1))],
+    networkAccess: ["network_access", (v) => (v ? 1 : 0)],
+    approvalMode: ["approval_mode", (v: ApprovalMode) => (v === "board" ? "board" : "autonomous")],
   };
   for (const [k, v] of Object.entries(patch)) {
     const m = map[k];
@@ -302,9 +328,8 @@ const AGENT_FIELDS: Record<string, [string, (v: any) => any]> = {
   canHire: ["can_hire", (v) => (v ? 1 : 0)],
   avatar: ["avatar", (v) => String(v).slice(0, 16) || "🤖"],
   color: ["color", (v) => (/^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : "#6366f1")],
+  sessionMode: ["session_mode", (v: SessionMode) => (v === "fresh" ? "fresh" : "persistent")],
 };
-
-const EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
 
 function validateAgentPatch(orgId: string, agentId: string | null, patch: Record<string, any>): void {
   if ("name" in patch) {
@@ -313,7 +338,7 @@ function validateAgentPatch(orgId: string, agentId: string | null, patch: Record
     const dup = one("SELECT id FROM agents WHERE org_id = ? AND lower(name) = lower(?) AND id != ?", orgId, name, agentId ?? "");
     if (dup) throw new HttpError(409, `un agent s'appelle déjà « ${name} »`);
   }
-  if (patch.reasoningEffort && !EFFORTS.includes(patch.reasoningEffort)) throw new HttpError(400, "reasoningEffort invalide");
+  if (patch.reasoningEffort && !/^[a-z_-]{2,20}$/.test(String(patch.reasoningEffort))) throw new HttpError(400, "reasoningEffort invalide");
   if (patch.reportsTo) {
     const mgr = findAgent(patch.reportsTo);
     if (!mgr || mgr.orgId !== orgId) throw new HttpError(400, "manager introuvable dans cette organisation");
@@ -331,8 +356,8 @@ export function createAgent(orgId: string, input: Record<string, any>, actorId: 
   const t = now();
   const count = (one("SELECT count(*) AS n FROM agents WHERE org_id = ?", orgId)?.n as number) ?? 0;
   run(
-    "INSERT INTO agents (id, org_id, name, color, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-    id, orgId, String(input.name).trim(), PALETTE[count % PALETTE.length], t, t,
+    "INSERT INTO agents (id, org_id, name, color, mcp_token, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+    id, orgId, String(input.name).trim(), PALETTE[count % PALETTE.length], newToken(), t, t,
   );
   for (const [k, v] of Object.entries(input)) {
     const m = AGENT_FIELDS[k];
@@ -368,6 +393,62 @@ export function setAgentStatus(id: string, status: Agent["status"], extra: { las
   if (!a) return;
   run("UPDATE agents SET status = ?, last_run_at = coalesce(?, last_run_at) WHERE id = ?", status, extra.lastRunAt ?? null, id);
   publish("agent.updated", a.orgId, getAgent(id));
+}
+
+// ---------- agent sessions (Codex threads) & MCP access ----------
+
+export function agentThread(id: string): { threadId: string; hash: string | null } | null {
+  const r = one("SELECT thread_id, thread_hash FROM agents WHERE id = ?", id);
+  return r?.thread_id ? { threadId: r.thread_id, hash: r.thread_hash ?? null } : null;
+}
+
+export function setAgentThread(id: string, threadId: string, hash: string): void {
+  run(
+    "UPDATE agents SET thread_id = ?, thread_hash = ?, thread_turns = 0, thread_started_at = ?, context_tokens = NULL, context_window = NULL WHERE id = ?",
+    threadId, hash, now(), id,
+  );
+  publishAgent(id);
+}
+
+export function recordAgentTurn(id: string, context: { tokens: number | null; window: number | null }): void {
+  run(
+    "UPDATE agents SET thread_turns = thread_turns + 1, context_tokens = coalesce(?, context_tokens), context_window = coalesce(?, context_window) WHERE id = ?",
+    context.tokens, context.window, id,
+  );
+  publishAgent(id);
+}
+
+export function clearAgentThread(id: string): void {
+  run("UPDATE agents SET thread_id = NULL, thread_hash = NULL, thread_turns = 0, thread_started_at = NULL, context_tokens = NULL, context_window = NULL WHERE id = ?", id);
+  publishAgent(id);
+}
+
+function publishAgent(id: string): void {
+  const a = findAgent(id);
+  if (a) publish("agent.updated", a.orgId, a);
+}
+
+/** Bearer token an external MCP client (or Codex in MCP mode) uses to act as this agent. */
+export function mcpTokenOf(id: string): string {
+  getAgent(id);
+  const cur = one("SELECT mcp_token FROM agents WHERE id = ?", id)?.mcp_token as string | null;
+  if (cur) return cur;
+  const t = newToken();
+  run("UPDATE agents SET mcp_token = ? WHERE id = ?", t, id);
+  return t;
+}
+
+export function rotateMcpToken(id: string): string {
+  getAgent(id);
+  const t = newToken();
+  run("UPDATE agents SET mcp_token = ? WHERE id = ?", t, id);
+  return t;
+}
+
+export function agentByMcpToken(token: string): Agent | null {
+  if (!token) return null;
+  const r = one("SELECT * FROM agents WHERE mcp_token = ?", token);
+  return r ? toAgent(r) : null;
 }
 
 export function deleteAgent(id: string): void {
@@ -603,6 +684,7 @@ export function getRunDetail(id: string): RunDetail {
   return {
     ...toRun(r),
     prompt: r.prompt,
+    instructions: r.instructions ?? "",
     events: all("SELECT * FROM run_events WHERE run_id = ? ORDER BY seq", id).map(toRunEvent),
   };
 }
@@ -617,12 +699,16 @@ export function listRuns(orgId: string, f: { agentId?: string; limit?: number } 
 
 export function updateRun(
   id: string,
-  p: Partial<{ status: Run["status"]; summary: string; error: string; actions: AppliedAction[]; usage: Run["usage"]; prompt: string; threadId: string; startedAt: string; finishedAt: string }>,
+  p: Partial<{
+    status: Run["status"]; summary: string; error: string; actions: AppliedAction[]; usage: Run["usage"]; prompt: string;
+    instructions: string; threadId: string; turnId: string; startedAt: string; finishedAt: string;
+  }>,
 ): Run {
   const map: Record<string, [string, (v: any) => any]> = {
     status: ["status", String], summary: ["summary", String], error: ["error", String],
     actions: ["actions", (v) => JSON.stringify(v)], usage: ["usage", (v) => JSON.stringify(v)],
-    prompt: ["prompt", String], threadId: ["thread_id", String],
+    prompt: ["prompt", String], instructions: ["instructions", String],
+    threadId: ["thread_id", String], turnId: ["turn_id", String],
     startedAt: ["started_at", String], finishedAt: ["finished_at", String],
   };
   for (const [k, v] of Object.entries(p)) if (map[k] && v !== undefined) run(`UPDATE runs SET ${map[k][0]} = ? WHERE id = ?`, map[k][1](v), id);
@@ -631,13 +717,27 @@ export function updateRun(
   return r;
 }
 
+export function appendRunAction(id: string, action: AppliedAction): void {
+  const r = one("SELECT actions FROM runs WHERE id = ?", id);
+  if (!r) return;
+  const actions = JSON.parse(r.actions || "[]") as AppliedAction[];
+  actions.push(action);
+  updateRun(id, { actions });
+}
+
+export function incrementRunSteers(id: string): void {
+  run("UPDATE runs SET steers = steers + 1 WHERE id = ?", id);
+  const r = getRun(id);
+  publish("run.updated", r.orgId, r);
+}
+
 export function updateRunReason(id: string, reason: string): void {
   run("UPDATE runs SET reason = ? WHERE id = ?", reason, id);
   const r = getRun(id);
   publish("run.updated", r.orgId, r);
 }
 
-export function addRunEvent(runId: string, orgId: string, kind: RunEvent["kind"], text: string): void {
+export function addRunEvent(runId: string, orgId: string, kind: RunEventKind, text: string): void {
   const seq = ((one("SELECT max(seq) AS m FROM run_events WHERE run_id = ?", runId)?.m as number) ?? 0) + 1;
   const res = run("INSERT INTO run_events (run_id, seq, kind, text, created_at) VALUES (?,?,?,?,?)", runId, seq, kind, text.slice(0, 20000), now());
   publish("run.event", orgId, toRunEvent(one("SELECT * FROM run_events WHERE id = ?", res.lastInsertRowid)!));
@@ -661,21 +761,34 @@ export function failOrphanRuns(): void {
   for (const r of all("SELECT * FROM runs WHERE status = 'running'")) {
     updateRun(r.id, { status: "failed", error: "serveur redémarré pendant l'exécution", finishedAt: now() });
   }
-  run("UPDATE agents SET status = 'idle' WHERE status IN ('running', 'queued')");
+  run("UPDATE agents SET status = 'idle' WHERE status IN ('running', 'error')");
+  run("UPDATE agents SET status = 'queued' WHERE status != 'paused' AND id IN (SELECT agent_id FROM runs WHERE status = 'queued')");
+  // Sandbox escalations wait on a live Codex turn: once the server restarts nobody can answer them.
+  run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND type != 'hire'", now());
 }
 
 // ---------- approvals ----------
 
-export function createApproval(orgId: string, requestedBy: string, payload: Approval["payload"], reason: string): Approval {
+export function createApproval(
+  orgId: string,
+  requestedBy: string,
+  req: Pick<Approval, "type" | "payload"> & { reason: string; runId?: string | null },
+): Approval {
   const id = newId();
   run(
-    "INSERT INTO approvals (id, org_id, type, requested_by, payload, reason, created_at) VALUES (?,?,?,?,?,?,?)",
-    id, orgId, "hire", requestedBy, JSON.stringify(payload), reason, now(),
+    "INSERT INTO approvals (id, org_id, type, requested_by, payload, reason, run_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+    id, orgId, req.type, requestedBy, JSON.stringify(req.payload), req.reason, req.runId ?? null, now(),
   );
   const a = getApproval(id);
   publish("approval.updated", orgId, a);
-  logActivity(orgId, requestedBy, "approval.requested", "approval", id, `recrutement : ${payload.name} (${payload.role})`);
+  logActivity(orgId, requestedBy, "approval.requested", "approval", id, approvalLabel(a));
   return a;
+}
+
+export function approvalLabel(a: Approval): string {
+  if (a.type === "hire") return `recrutement : ${a.payload.name} (${a.payload.role})`;
+  const what = a.payload.command ? `commande « ${a.payload.command.slice(0, 120)} »` : a.payload.paths.length ? `écriture dans ${a.payload.paths.join(", ")}` : "élévation de droits";
+  return `${a.type === "command" ? "sandbox" : "fichiers"} : ${what}`;
 }
 
 export function getApproval(id: string): Approval {
@@ -688,13 +801,13 @@ export function listApprovals(orgId: string): Approval[] {
   return all("SELECT * FROM approvals WHERE org_id = ? ORDER BY status = 'pending' DESC, created_at DESC", orgId).map(toApproval);
 }
 
-export function setApprovalStatus(id: string, status: "approved" | "rejected"): Approval {
+export function setApprovalStatus(id: string, status: "approved" | "rejected" | "expired"): Approval {
   const a = getApproval(id);
   if (a.status !== "pending") throw new HttpError(409, "demande déjà traitée");
   run("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?", status, now(), id);
   const out = getApproval(id);
   publish("approval.updated", a.orgId, out);
-  logActivity(a.orgId, BOARD, `approval.${status}`, "approval", id, `recrutement : ${a.payload.name}`);
+  logActivity(a.orgId, status === "expired" ? "system" : BOARD, `approval.${status}`, "approval", id, approvalLabel(a));
   return out;
 }
 
@@ -713,6 +826,7 @@ export function orgStats(orgId: string): OrgStats {
   return {
     agents: n("SELECT count(*) AS n FROM agents WHERE org_id = ?", orgId),
     running: n("SELECT count(*) AS n FROM agents WHERE org_id = ? AND status = 'running'", orgId),
+    queued: n("SELECT count(*) AS n FROM runs WHERE org_id = ? AND status = 'queued'", orgId),
     tasksByStatus,
     runsLast24h: n("SELECT count(*) AS n FROM runs WHERE org_id = ? AND created_at >= ?", orgId, since),
     failedRunsLast24h: n("SELECT count(*) AS n FROM runs WHERE org_id = ? AND created_at >= ? AND status = 'failed'", orgId, since),

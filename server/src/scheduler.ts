@@ -1,12 +1,14 @@
 // Heartbeat queue. An agent has at most one queued run at a time (later wake
 // reasons are merged into it) and at most one running run. A global cap
-// bounds concurrent Codex processes; a per-agent hourly cap stops loops of
-// agents waking each other forever.
+// bounds concurrent Codex turns; a per-agent hourly cap stops loops of agents
+// waking each other forever. Nothing starts while Codex is unavailable (not
+// logged in, usage limit reached): runs stay queued until it is back.
 
 import type { Run } from "../../shared/types.ts";
 import { config } from "./config.ts";
 import * as store from "./store.ts";
 import { executeRun, killRun } from "./runner.ts";
+import { codex } from "./codex/service.ts";
 
 const running = new Map<string, string>(); // runId -> agentId
 
@@ -39,6 +41,11 @@ export function wake(agentId: string, trigger: Run["trigger"], reason: string): 
 }
 
 export function pump(): void {
+  if (!codex.canRun()) {
+    // Start Codex lazily when work is waiting; pump() is called again once it is ready.
+    if (codex.state === "stopped" && store.queuedRuns().length) codex.ensure().catch(() => {});
+    return;
+  }
   const busyAgents = new Set(running.values());
   for (const r of store.queuedRuns()) {
     if (running.size >= config.maxConcurrentRuns) return;
@@ -72,6 +79,8 @@ export function cancelRun(runId: string): Run {
 export function isRunning(runId: string): boolean {
   return running.has(runId);
 }
+
+codex.onReady(() => queueMicrotask(pump));
 
 /** Periodic heartbeats for agents with heartbeatMinutes > 0, plus a safety pump. */
 export function startTicker(): NodeJS.Timeout {

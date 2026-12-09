@@ -117,11 +117,46 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 `;
 
+// Forward-only migrations, tracked with PRAGMA user_version. SCHEMA above is
+// version 1; never edit it, add a migration instead.
+const MIGRATIONS: string[] = [
+  // v2 — app-server integration: persistent Codex threads, live tools, sandbox approvals.
+  `
+  ALTER TABLE orgs ADD COLUMN network_access INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE orgs ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'autonomous';
+  ALTER TABLE agents ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'persistent';
+  ALTER TABLE agents ADD COLUMN thread_id TEXT;
+  ALTER TABLE agents ADD COLUMN thread_hash TEXT;
+  ALTER TABLE agents ADD COLUMN thread_turns INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE agents ADD COLUMN thread_started_at TEXT;
+  ALTER TABLE agents ADD COLUMN context_tokens INTEGER;
+  ALTER TABLE agents ADD COLUMN context_window INTEGER;
+  ALTER TABLE agents ADD COLUMN mcp_token TEXT;
+  ALTER TABLE runs ADD COLUMN turn_id TEXT;
+  ALTER TABLE runs ADD COLUMN steers INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE runs ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+  ALTER TABLE approvals ADD COLUMN run_id TEXT;
+  CREATE UNIQUE INDEX IF NOT EXISTS agents_mcp_token ON agents(mcp_token);
+  `,
+];
+
 export function openDb(path: string): DatabaseSync {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  let version = Math.max(1, Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version));
+  for (; version <= MIGRATIONS.length; version++) {
+    db.exec("BEGIN");
+    try {
+      db.exec(MIGRATIONS[version - 1]);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
   return db;
 }
 

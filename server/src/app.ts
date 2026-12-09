@@ -7,7 +7,11 @@ import { subscribe } from "./bus.ts";
 import { wake, cancelRun, pump } from "./scheduler.ts";
 import { onComment, onMessage, onTaskChanged } from "./triggers.ts";
 import { seedTemplate } from "./templates.ts";
-import { systemInfo } from "./codex.ts";
+import { codex, systemInfo } from "./codex/service.ts";
+import { decide } from "./approvals.ts";
+import { activeRunOf } from "./runner.ts";
+import { mcpHandler } from "./mcp.ts";
+import { config } from "./config.ts";
 
 export const app = new Hono();
 const api = new Hono();
@@ -24,8 +28,36 @@ const body = async (c: any): Promise<Record<string, any>> => {
   return text ? JSON.parse(text) : {};
 };
 
-// ---------- system ----------
-api.get("/system", async (c) => c.json(await systemInfo()));
+// ---------- system & codex ----------
+api.get("/system", (c) => {
+  if (codex.state === "stopped") codex.ensure().catch(() => {});
+  return c.json(systemInfo());
+});
+api.get("/codex/models", async (c) => {
+  try {
+    return c.json(await codex.listModels());
+  } catch (e) {
+    throw new HttpError(503, `Codex indisponible : ${(e as Error).message}`);
+  }
+});
+api.post("/codex/login", async (c) => c.json(await codex.startLogin(), 201));
+api.post("/codex/login/cancel", async (c) => {
+  await codex.cancelLogin();
+  return c.json(systemInfo());
+});
+api.post("/codex/logout", async (c) => {
+  await codex.logout();
+  return c.json(systemInfo());
+});
+api.post("/codex/restart", async (c) => {
+  await codex.restart().catch(() => {});
+  return c.json(systemInfo());
+});
+api.post("/codex/refresh", async (c) => {
+  await codex.ensure();
+  await codex.refreshAccount();
+  return c.json(systemInfo());
+});
 
 // ---------- orgs ----------
 api.get("/orgs", (c) => c.json(store.listOrgs()));
@@ -92,6 +124,16 @@ api.post("/agents/:id/resume", (c) => {
   return c.json(store.getAgent(id));
 });
 api.get("/agents/:id/contacts", (c) => c.json(store.contactsOf(store.getAgent(c.req.param("id")))));
+api.post("/agents/:id/session/reset", (c) => {
+  const id = c.req.param("id");
+  const agent = store.getAgent(id);
+  if (activeRunOf(id)) throw new HttpError(409, "l'agent travaille : attendez la fin de son exécution");
+  store.clearAgentThread(id);
+  store.logActivity(agent.orgId, BOARD, "agent.session_reset", "agent", id, agent.name);
+  return c.json(store.getAgent(id));
+});
+api.get("/agents/:id/mcp", (c) => c.json({ url: `${config.internalUrl}/mcp`, token: store.mcpTokenOf(c.req.param("id")) }));
+api.post("/agents/:id/mcp/rotate", (c) => c.json({ url: `${config.internalUrl}/mcp`, token: store.rotateMcpToken(c.req.param("id")) }));
 api.post("/agents/:id/messages", async (c) => {
   const agent = store.getAgent(c.req.param("id"));
   const m = store.sendMessage(agent.orgId, BOARD, agent.id, (await body(c)).body);
@@ -152,17 +194,29 @@ api.post("/runs/:id/cancel", (c) => c.json(cancelRun(c.req.param("id"))));
 // ---------- activity & approvals ----------
 api.get("/orgs/:orgId/activity", (c) => c.json(store.listActivity(c.req.param("orgId"), Number(c.req.query("limit") ?? 100))));
 api.get("/orgs/:orgId/approvals", (c) => c.json(store.listApprovals(c.req.param("orgId"))));
-api.post("/approvals/:id/approve", (c) => {
-  const a = store.setApprovalStatus(c.req.param("id"), "approved");
-  const hired = store.createAgent(a.orgId, a.payload, a.requestedBy);
-  wake(a.requestedBy, "approval", `le board a approuvé le recrutement de ${hired.name}`);
-  return c.json(a);
-});
-api.post("/approvals/:id/reject", (c) => {
-  const a = store.setApprovalStatus(c.req.param("id"), "rejected");
-  wake(a.requestedBy, "approval", `le board a refusé le recrutement de ${a.payload.name}`);
-  return c.json(a);
-});
+function decideApproval(id: string, ok: boolean) {
+  const pending = store.getApproval(id);
+  if (pending.status !== "pending") throw new HttpError(409, "demande déjà traitée");
+  if (pending.type !== "hire") {
+    // A sandbox escalation is only meaningful while the Codex turn that asked is still waiting.
+    const a = store.setApprovalStatus(id, ok ? "approved" : "rejected");
+    if (!decide(id, ok)) {
+      store.logActivity(a.orgId, "system", "approval.expired", "approval", id, "l'exécution qui attendait cette décision est terminée");
+    }
+    return a;
+  }
+  const a = store.setApprovalStatus(id, ok ? "approved" : "rejected");
+  if (a.type !== "hire") return a;
+  if (ok) {
+    const hired = store.createAgent(a.orgId, a.payload, a.requestedBy);
+    wake(a.requestedBy, "approval", `le board a approuvé le recrutement de ${hired.name}`);
+  } else {
+    wake(a.requestedBy, "approval", `le board a refusé le recrutement de ${a.payload.name}`);
+  }
+  return a;
+}
+api.post("/approvals/:id/approve", (c) => c.json(decideApproval(c.req.param("id"), true)));
+api.post("/approvals/:id/reject", (c) => c.json(decideApproval(c.req.param("id"), false)));
 
 // ---------- live events ----------
 api.get("/events", (c) => {
@@ -171,7 +225,7 @@ api.get("/events", (c) => {
     const queue: LiveEvent[] = [];
     let wakeUp: (() => void) | null = null;
     const unsub = subscribe((e) => {
-      if (orgId && e.orgId !== orgId) return;
+      if (orgId && e.orgId !== orgId && e.orgId !== "*") return;
       queue.push(e);
       wakeUp?.();
     });
@@ -199,3 +253,4 @@ api.get("/events", (c) => {
 
 api.all("*", (c) => c.json({ error: "route inconnue" }, 404));
 app.route("/api", api);
+app.all("/mcp", mcpHandler);

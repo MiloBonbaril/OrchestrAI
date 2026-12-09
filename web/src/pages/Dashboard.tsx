@@ -4,20 +4,21 @@ import { api } from "../api.ts";
 import { ActivityRow } from "../components/ActivityRow.tsx";
 import { AgentAvatar, Who } from "../components/Participant.tsx";
 import { useToast } from "../components/Toast.tsx";
-import { AgentStatusChip, Empty, ErrorBox, Loading, PageHeader, RunStatusChip } from "../components/ui.tsx";
+import { AgentStatusChip, Empty, Loading, PageHeader, RunStatusChip } from "../components/ui.tsx";
 import { useResource } from "../hooks.ts";
-import { STATUS_LABEL, STATUS_STYLE, TRIGGER_LABEL, cn, formatTokens, timeAgo } from "../lib.ts";
+import { STATUS_LABEL, STATUS_STYLE, TRIGGER_LABEL, cn, formatResetIn, formatTokens, timeAgo } from "../lib.ts";
+import { codexHealth, useSystem } from "../system.tsx";
 import { useOrg } from "../org.tsx";
 import { TASK_STATUSES } from "../types.ts";
 
 export default function Dashboard() {
   const { orgId, org, agents, stats, reloadOrg } = useOrg();
   const toast = useToast();
-  const system = useResource(() => api.system(), [], { live: [] });
+  const { system: sys } = useSystem();
+  const health = codexHealth(sys);
   const activity = useResource(() => api.listActivity(orgId, 14), [orgId], { live: ["activity.created"] });
   const runs = useResource(() => api.listRuns(orgId, { limit: 6 }), [orgId], { live: ["run.updated"] });
 
-  const sys = system.data;
   const open = stats ? stats.tasksByStatus.todo + stats.tasksByStatus.in_progress + stats.tasksByStatus.in_review + stats.tasksByStatus.blocked : 0;
   const total = stats ? TASK_STATUSES.reduce((n, s) => n + (stats.tasksByStatus[s] ?? 0), 0) : 0;
 
@@ -30,15 +31,25 @@ export default function Dashboard() {
     <div className="space-y-5">
       <PageHeader title="Tableau de bord" subtitle={org.mission || "Aucune mission définie — ajoutez-la dans les paramètres."} />
 
-      {sys && (!sys.codexInstalled || !sys.codexLoggedIn) && (
-        <Banner tone="red" icon={<TerminalSquare size={18} />} title={!sys.codexInstalled ? "Codex CLI n'est pas installé" : "Codex CLI n'est pas connecté"}>
-          {!sys.codexInstalled
-            ? "Les agents ne peuvent pas s'exécuter tant que la commande `codex` est introuvable sur le serveur."
-            : "Lancez `codex login` sur le serveur pour autoriser les exécutions."}
-          {sys.codexLoginDetail && <div className="mt-1 font-mono text-xs opacity-80">{sys.codexLoginDetail}</div>}
+      {sys && (health === "error" || health === "login" || health === "blocked") && (
+        <Banner
+          tone={health === "error" ? "red" : "amber"}
+          icon={<TerminalSquare size={18} />}
+          title={health === "error" ? "Codex est indisponible" : health === "login" ? "Codex n'est connecté à aucun compte" : "Limite d'utilisation Codex atteinte"}
+          action={
+            <Link to={`/o/${orgId}/codex`} className="btn btn-sm">
+              {health === "login" ? "Se connecter" : "Voir"}
+            </Link>
+          }
+        >
+          {health === "error"
+            ? sys.codex.error ?? "Le processus codex app-server ne répond pas."
+            : health === "login"
+              ? "Connectez votre compte ChatGPT (un code à saisir, possible depuis un téléphone) pour que les agents se mettent au travail."
+              : `Les réveils reprendront automatiquement (${formatResetIn(sys.codex.blockedUntil)}).`}
+          {!!stats?.queued && <div className="mt-1 text-xs opacity-80">{stats.queued} réveil(s) en attente.</div>}
         </Banner>
       )}
-      {system.error && <ErrorBox message={`Info système indisponible : ${system.error}`} onRetry={system.reload} />}
 
       {org.paused && (
         <Banner
@@ -66,12 +77,12 @@ export default function Dashboard() {
             </Link>
           }
         >
-          Des agents souhaitent recruter. Le Conseil doit trancher.
+          Des agents attendent une décision du Conseil (recrutement ou autorisation hors sandbox).
         </Banner>
       )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat to={`/o/${orgId}/agents`} icon={<Bot size={16} />} label="Agents" value={stats?.agents} sub={stats ? `${stats.running} en exécution` : undefined} />
+        <Stat to={`/o/${orgId}/agents`} icon={<Bot size={16} />} label="Agents" value={stats?.agents} sub={stats ? `${stats.running} en exécution${stats.queued ? ` · ${stats.queued} en file` : ""}` : undefined} />
         <Stat to={`/o/${orgId}/taches`} icon={<CheckSquare size={16} />} label="Tâches ouvertes" value={stats ? open : undefined} sub={stats ? `${stats.tasksByStatus.done} terminées` : undefined} />
         <Stat
           icon={<TerminalSquare size={16} />}

@@ -1,7 +1,10 @@
 import type {
   Activity,
   Agent,
+  AgentMcpAccess,
   Approval,
+  CodexLogin,
+  CodexModel,
   Conversation,
   Message,
   Org,
@@ -10,6 +13,7 @@ import type {
   ReasoningEffort,
   Run,
   RunDetail,
+  SessionMode,
   SystemInfo,
   Task,
   TaskComment,
@@ -79,6 +83,7 @@ export type AgentInput = {
   canHire?: boolean;
   avatar?: string;
   color?: string;
+  sessionMode?: SessionMode;
 };
 export type AgentPatch = Partial<AgentInput>;
 export type TaskInput = {
@@ -89,11 +94,17 @@ export type TaskInput = {
   assigneeId?: string | null;
   parentId?: string | null;
 };
-export type OrgPatch = Partial<Pick<Org, "name" | "mission" | "paused" | "requireHireApproval" | "maxRunsPerAgentPerHour">>;
+export type OrgPatch = Partial<Pick<Org, "name" | "mission" | "paused" | "requireHireApproval" | "maxRunsPerAgentPerHour" | "networkAccess" | "approvalMode">>;
 export type Contacts = { manager: ParticipantId | null; peers: string[]; reports: string[] };
 
 export const api = {
   system: () => get<SystemInfo>("/system"),
+  codexModels: () => get<CodexModel[]>("/codex/models"),
+  codexLogin: () => post<CodexLogin>("/codex/login"),
+  codexCancelLogin: () => post<SystemInfo>("/codex/login/cancel"),
+  codexLogout: () => post<SystemInfo>("/codex/logout"),
+  codexRestart: () => post<SystemInfo>("/codex/restart"),
+  codexRefresh: () => post<SystemInfo>("/codex/refresh"),
 
   listOrgs: () => get<Org[]>("/orgs"),
   createOrg: (b: { name: string; mission?: string; prefix?: string }) => post<Org>("/orgs", b),
@@ -112,6 +123,9 @@ export const api = {
   pauseAgent: (id: string) => post<Agent>(`/agents/${e(id)}/pause`),
   resumeAgent: (id: string) => post<Agent>(`/agents/${e(id)}/resume`),
   contacts: (id: string) => get<Contacts>(`/agents/${e(id)}/contacts`),
+  resetSession: (id: string) => post<Agent>(`/agents/${e(id)}/session/reset`),
+  agentMcp: (id: string) => get<AgentMcpAccess>(`/agents/${e(id)}/mcp`),
+  rotateAgentMcp: (id: string) => post<AgentMcpAccess>(`/agents/${e(id)}/mcp/rotate`),
 
   listTasks: (orgId: string, f: { status?: string; assigneeId?: string; parentId?: string } = {}) =>
     get<Task[]>(`/orgs/${e(orgId)}/tasks${qs(f)}`),

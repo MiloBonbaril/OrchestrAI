@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { AlertTriangle, Brain, CheckCircle2, ChevronDown, FileDiff, Info, MessageSquare, Square, Terminal, Wrench, XCircle } from "lucide-react";
+import { AlertTriangle, Brain, CheckCircle2, ChevronDown, FileDiff, Info, ListChecks, MessageSquare, Radio, Send, Square, Terminal, Wrench, XCircle } from "lucide-react";
 import { api } from "../api.ts";
 import { useResource, useTick } from "../hooks.ts";
 import { useLiveEvent } from "../live.ts";
 import { EVENT_KIND_LABEL, TRIGGER_LABEL, cn, formatDateTime, formatDuration, formatTokens, formatTime } from "../lib.ts";
 import { useOrg } from "../org.tsx";
-import type { Run, RunDetail, RunEvent } from "../types.ts";
+import type { Run, RunDelta, RunDetail, RunEvent } from "../types.ts";
 import { useConfirm } from "./Confirm.tsx";
 import { Who } from "./Participant.tsx";
 import { useToast } from "./Toast.tsx";
@@ -17,6 +17,8 @@ const KIND_STYLE: Record<RunEvent["kind"], { icon: typeof Info; tone: string; bo
   command: { icon: Terminal, tone: "text-emerald-300", box: "border-line2 bg-black/40 font-mono text-[12.5px]" },
   file_change: { icon: FileDiff, tone: "text-amber-300", box: "border-amber-500/20 bg-amber-500/5 font-mono text-[12.5px]" },
   tool: { icon: Wrench, tone: "text-cyan-300", box: "border-cyan-500/20 bg-cyan-500/5 font-mono text-[12.5px]" },
+  steer: { icon: Radio, tone: "text-pink-300", box: "border-pink-500/30 bg-pink-500/5" },
+  plan: { icon: ListChecks, tone: "text-indigo-300", box: "border-indigo-500/25 bg-indigo-500/5 text-[12.5px]" },
   error: { icon: AlertTriangle, tone: "text-red-300", box: "border-red-500/30 bg-red-500/10 text-red-100" },
   info: { icon: Info, tone: "text-slate-400", box: "border-line bg-transparent text-muted" },
 };
@@ -28,13 +30,26 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
   const res = useResource(() => api.getRun(runId), [runId], { live: [] });
   const { setData, reload } = res;
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [streaming, setStreaming] = useState<Record<string, { kind: RunDelta["kind"]; text: string }>>({});
   useTick(1000);
+
+  useLiveEvent(
+    (e) => {
+      if (e.type !== "run.delta") return;
+      const d = e.data as RunDelta;
+      if (d.runId !== runId) return;
+      setStreaming((cur) => ({ ...cur, [d.itemId]: { kind: d.kind, text: (cur[d.itemId]?.text ?? "") + d.delta } }));
+    },
+    ["run.delta"],
+  );
 
   useLiveEvent(
     (e) => {
       if (e.type === "run.event") {
         const ev = e.data as RunEvent;
         if (ev.runId !== runId) return;
+        if (ev.kind === "agent_message" || ev.kind === "reasoning")
+          setStreaming((cur) => Object.fromEntries(Object.entries(cur).filter(([, v]) => v.kind !== ev.kind)));
         setData((d) => {
           if (!d || d.events.some((x) => x.id === ev.id || x.seq === ev.seq)) return d;
           return { ...d, events: [...d.events, ev].sort((p, q) => p.seq - q.seq) };
@@ -43,7 +58,10 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
         const r = e.data as Run;
         if (r.id !== runId) return;
         setData((d) => (d ? { ...d, ...r } : d));
-        if (r.status !== "running" && r.status !== "queued") reload();
+        if (r.status !== "running" && r.status !== "queued") {
+          setStreaming({});
+          reload();
+        }
       }
     },
     ["run.event", "run.updated"],
@@ -78,6 +96,7 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
           <RunStatusChip status={run.status} />
           <Chip className="bg-hover text-muted ring-line2">{TRIGGER_LABEL[run.trigger]}</Chip>
           <Who id={run.agentId} />
+          {run.steers > 0 && <Chip className="bg-pink-500/15 text-pink-300 ring-pink-500/30">{run.steers} reçu(s) en direct</Chip>}
           <div className="flex-1" />
           {live && (
             <button className="btn btn-danger btn-sm" onClick={cancel}>
@@ -109,13 +128,24 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
         </div>
       )}
 
+      {run.status === "running" && <SteerBox agentId={run.agentId} />}
+
       <details className="card group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium">
-          Prompt envoyé à l'agent
+          Message de réveil
           <ChevronDown size={16} className="text-muted transition group-open:rotate-180" />
         </summary>
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-line p-4 font-mono text-xs text-muted">{run.prompt || "(vide)"}</pre>
       </details>
+      {run.instructions && (
+        <details className="card group">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium">
+            Instructions permanentes de la conversation
+            <ChevronDown size={16} className="text-muted transition group-open:rotate-180" />
+          </summary>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-line p-4 font-mono text-xs text-muted">{run.instructions}</pre>
+        </details>
+      )}
 
       <ActionsList run={run} />
 
@@ -150,6 +180,22 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
             <EventItem key={ev.id} ev={ev} />
           ))}
           {shown.length === 0 && !live && <div className="card p-6 text-center text-sm text-muted">Aucun évènement.</div>}
+          {live &&
+            Object.entries(streaming)
+              .filter(([, v]) => v.text.trim() && !hidden.has(v.kind))
+              .map(([id, v]) => {
+                const st = KIND_STYLE[v.kind];
+                return (
+                  <div key={id} className={cn("rounded-lg border border-dashed px-3 py-2", st.box)}>
+                    <div className="mb-1 flex items-center gap-1.5 text-[11px] not-italic">
+                      <st.icon size={12} className={st.tone} />
+                      <span className={cn("font-semibold uppercase tracking-wide", st.tone)}>{EVENT_KIND_LABEL[v.kind]}</span>
+                      <span className="text-faint">· en cours d'écriture…</span>
+                    </div>
+                    <div className="whitespace-pre-wrap break-words text-sm">{v.text}</div>
+                  </div>
+                );
+              })}
           {live && (
             <div className="flex items-center gap-2 px-1 py-2 text-xs text-emerald-300">
               <span className="dot-running inline-block h-2 w-2 rounded-full bg-emerald-400" />
@@ -157,6 +203,41 @@ export function RunDetailView({ runId, onBack }: { runId: string; onBack?: () =>
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function SteerBox({ agentId }: { agentId: string }) {
+  const { agentById } = useOrg();
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const agent = agentById(agentId);
+  const send = async () => {
+    const body = text.trim();
+    if (!body) return;
+    setBusy(true);
+    const r = await toast.run(() => api.sendMessage(agentId, body), "Message transmis");
+    setBusy(false);
+    if (r) setText("");
+  };
+  return (
+    <div className="card p-3">
+      <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted">
+        <Radio size={12} className="text-pink-300" /> Écrire à {agent?.name ?? "l'agent"} pendant qu'il travaille : le message lui parvient en direct, sans attendre la fin de l'exécution.
+      </div>
+      <div className="flex gap-2">
+        <input
+          className="input"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && void send()}
+          placeholder="Change de priorité : d'abord…"
+        />
+        <button className="btn btn-primary" onClick={send} disabled={busy || !text.trim()}>
+          <Send size={14} />
+        </button>
       </div>
     </div>
   );
@@ -176,7 +257,7 @@ function ActionsList({ run }: { run: RunDetail }) {
   if (!run.actions?.length) return null;
   return (
     <div className="card">
-      <div className="border-b border-line px-4 py-2.5 text-sm font-semibold">Actions appliquées ({run.actions.length})</div>
+      <div className="border-b border-line px-4 py-2.5 text-sm font-semibold">Actions sur l'organisation ({run.actions.length})</div>
       <ul className="divide-y divide-line">
         {run.actions.map((a, i) => (
           <li key={i} className="flex items-start gap-2.5 px-4 py-2.5 text-sm">

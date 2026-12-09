@@ -104,6 +104,36 @@ export default function SettingsPage() {
         </div>
       </div>
 
+      <h2 className="mb-2 mt-6 text-sm font-semibold text-muted">Sandbox Codex des agents</h2>
+      <div className="card divide-y divide-line">
+        <div className="flex items-start justify-between gap-4 p-4">
+          <div>
+            <div className="text-sm font-semibold">Accès réseau</div>
+            <p className="mt-0.5 text-xs text-muted">
+              Autorise les commandes des agents à joindre le réseau (recherche, installation de paquets, API). Chaque agent écrit seulement dans son dossier et le dossier partagé.
+            </p>
+          </div>
+          <Toggle checked={org.networkAccess} onChange={(networkAccess) => toggle({ networkAccess }, networkAccess ? "Réseau autorisé" : "Réseau coupé")} />
+        </div>
+        <div className="flex items-start justify-between gap-4 p-4">
+          <div>
+            <div className="text-sm font-semibold">Demandes de sortie du sandbox</div>
+            <p className="mt-0.5 text-xs text-muted">
+              Quand Codex veut exécuter une commande hors du sandbox, que faire ? « Refuser » laisse les agents en totale autonomie ; « Demander au Conseil » met l'agent en attente
+              d'une décision dans la page Approbations.
+            </p>
+          </div>
+          <select
+            className="input w-auto"
+            value={org.approvalMode}
+            onChange={(e) => toggle({ approvalMode: e.target.value as "autonomous" | "board" }, "Réglage enregistré")}
+          >
+            <option value="autonomous">Refuser</option>
+            <option value="board">Demander au Conseil</option>
+          </select>
+        </div>
+      </div>
+
       <div className="card mt-5 border-red-500/30 p-4">
         <div className="text-sm font-semibold text-red-300">Zone dangereuse</div>
         <p className="mt-0.5 text-xs text-muted">Supprimer l'organisation efface définitivement tous ses agents, tâches, messages et exécutions.</p>

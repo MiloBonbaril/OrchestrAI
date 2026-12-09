@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { Building2, Rocket, Palette, Ban } from "lucide-react";
+import { Building2, Rocket, Palette, Ban, Cpu } from "lucide-react";
 import { api } from "../api.ts";
+import { useResource } from "../hooks.ts";
 import { Field } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
 import { cn, derivePrefix } from "../lib.ts";
@@ -25,6 +26,8 @@ export default function Onboarding({ hasOrgs }: { hasOrgs: boolean }) {
   const [busy, setBusy] = useState(false);
 
   const effectivePrefix = prefixTouched ? prefix : derivePrefix(name);
+  const system = useResource(() => api.system(), []);
+  const needsLogin = system.data && !system.data.codex.account;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,6 +51,14 @@ export default function Onboarding({ hasOrgs }: { hasOrgs: boolean }) {
             <p className="text-sm text-muted">Une organisation d'agents IA dont vous êtes le Conseil.</p>
           </div>
         </div>
+
+        {needsLogin && (
+          <Link to="/codex" className="flex items-center gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-100 transition hover:bg-amber-500/15">
+            <Cpu size={18} className="shrink-0 text-amber-400" />
+            <span className="min-w-0 flex-1">Codex n'est pas encore connecté à votre compte ChatGPT : vos agents ne pourront pas travailler.</span>
+            <span className="shrink-0 font-medium">Connecter →</span>
+          </Link>
+        )}
 
         <Field label="Nom de l'organisation">
           <div className="relative">

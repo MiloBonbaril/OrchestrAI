@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ArrowLeft, Pause, Play, Plus, Save, Trash2, Zap } from "lucide-react";
+import { ArrowLeft, Copy, Eye, EyeOff, MessagesSquare, Pause, Play, Plug, Plus, RefreshCw, RotateCcw, Save, Trash2, Zap } from "lucide-react";
 import { api } from "../api.ts";
 import { AgentFields, draftEqual, draftFromAgent, draftToPayload, type AgentDraft } from "../components/AgentForm.tsx";
 import { ChatThread } from "../components/ChatThread.tsx";
@@ -13,7 +13,7 @@ import { TaskRow } from "../components/TaskRow.tsx";
 import { useToast } from "../components/Toast.tsx";
 import { AgentStatusChip, Empty, ErrorBox, Field, Loading, RunStatusChip, Tabs } from "../components/ui.tsx";
 import { useResource } from "../hooks.ts";
-import { BOARD, TRIGGER_LABEL, descendantIds, formatDuration, timeAgo } from "../lib.ts";
+import { BOARD, TRIGGER_LABEL, cn, descendantIds, formatDuration, formatTokens, timeAgo } from "../lib.ts";
 import { useOrg } from "../org.tsx";
 import type { Agent } from "../types.ts";
 
@@ -206,6 +206,8 @@ function ProfileTab({ agent }: { agent: Agent }) {
             </div>
           )}
         </div>
+        <SessionCard agent={agent} />
+        <McpAccessCard agent={agent} />
         <div className="card p-4 text-xs text-muted">
           <div className="mb-1 text-sm font-semibold text-fg">Informations</div>
           <div>Créé {timeAgo(agent.createdAt)}</div>
@@ -213,6 +215,122 @@ function ProfileTab({ agent }: { agent: Agent }) {
           <div className="mt-1 font-mono text-[10px] text-faint">{agent.id}</div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function SessionCard({ agent }: { agent: Agent }) {
+  const { reloadAgents } = useOrg();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const s = agent.session;
+  const pct = s?.contextTokens && s.contextWindow ? Math.min(100, (s.contextTokens / s.contextWindow) * 100) : null;
+  const reset = async () => {
+    const ok = await confirm({
+      title: "Nouvelle conversation ?",
+      message: `${agent.name} oubliera le fil de ses réveils précédents (ses notes, tâches et messages restent). Utile si le contexte est encombré ou si l'agent tourne en rond.`,
+      confirmLabel: "Repartir de zéro",
+    });
+    if (!ok) return;
+    if (await toast.run(() => api.resetSession(agent.id), "Conversation réinitialisée")) reloadAgents();
+  };
+  return (
+    <div className="card p-4">
+      <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+        <MessagesSquare size={14} /> Conversation Codex
+      </h3>
+      {agent.sessionMode === "fresh" ? (
+        <p className="text-xs text-muted">Nouvelle conversation à chaque réveil : rien n'est conservé hormis NOTES.md.</p>
+      ) : !s ? (
+        <p className="text-xs text-muted">Aucune conversation en cours : elle démarrera au prochain réveil.</p>
+      ) : (
+        <div className="space-y-2.5 text-xs">
+          <div className="flex justify-between text-muted">
+            <span>{s.turns} réveil(s) dans ce fil</span>
+            <span>depuis {timeAgo(s.startedAt)}</span>
+          </div>
+          {pct !== null && (
+            <div>
+              <div className="mb-1 flex justify-between text-muted">
+                <span>Contexte utilisé</span>
+                <span className="tabular-nums">
+                  {formatTokens(s.contextTokens!)} / {formatTokens(s.contextWindow!)}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-hover">
+                <div className={cn("h-full rounded-full", pct > 80 ? "bg-amber-500" : "bg-accent")} style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          )}
+          <div className="truncate font-mono text-[10px] text-faint" title={s.threadId}>
+            thread {s.threadId}
+          </div>
+          <button className="btn btn-sm w-full" onClick={reset} disabled={agent.status === "running"}>
+            <RotateCcw size={12} /> Nouvelle conversation
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function McpAccessCard({ agent }: { agent: Agent }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [shown, setShown] = useState(false);
+  const access = useResource(() => api.agentMcp(agent.id), [agent.id], { enabled: shown });
+  const copy = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${what} copié`);
+    } catch {
+      toast.error("Copie impossible");
+    }
+  };
+  const rotate = async () => {
+    const ok = await confirm({ title: "Régénérer le jeton ?", message: "Les clients MCP qui utilisent l'ancien jeton seront déconnectés.", confirmLabel: "Régénérer" });
+    if (!ok) return;
+    const r = await toast.run(() => api.rotateAgentMcp(agent.id), "Nouveau jeton généré");
+    if (r) access.setData(r);
+  };
+  const a = access.data;
+  const snippet = a ? `claude mcp add --transport http orchestrai-${agent.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")} ${a.url} --header "Authorization: Bearer ${a.token}"` : "";
+  return (
+    <div className="card p-4">
+      <h3 className="mb-1 flex items-center gap-1.5 text-sm font-semibold">
+        <Plug size={14} /> Accès MCP
+      </h3>
+      <p className="text-xs text-muted">Un client MCP externe peut agir comme {agent.name}, avec les mêmes droits que ses outils.</p>
+      {!shown ? (
+        <button className="btn btn-sm mt-2 w-full" onClick={() => setShown(true)}>
+          <Eye size={12} /> Afficher le jeton
+        </button>
+      ) : !a ? (
+        <Loading label="" />
+      ) : (
+        <div className="mt-2 space-y-2 text-xs">
+          <div className="truncate font-mono text-[11px] text-muted" title={a.url}>
+            {a.url}
+          </div>
+          <div className="flex items-center gap-1">
+            <code className="min-w-0 flex-1 truncate rounded bg-base px-2 py-1 font-mono text-[11px]">{a.token}</code>
+            <button className="btn btn-ghost btn-sm" onClick={() => copy(a.token, "Jeton")} aria-label="Copier le jeton">
+              <Copy size={12} />
+            </button>
+          </div>
+          <button className="btn btn-sm w-full" onClick={() => copy(snippet, "Commande Claude Code")}>
+            <Copy size={12} /> Commande « claude mcp add »
+          </button>
+          <div className="flex gap-1">
+            <button className="btn btn-ghost btn-sm flex-1" onClick={() => setShown(false)}>
+              <EyeOff size={12} /> Masquer
+            </button>
+            <button className="btn btn-ghost btn-sm flex-1" onClick={rotate}>
+              <RefreshCw size={12} /> Régénérer
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -324,7 +442,7 @@ function RunsTab({ agent, runId, setRun }: { agent: Agent; runId: string | null;
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm">{r.summary || r.error || r.reason || TRIGGER_LABEL[r.trigger]}</div>
                 <div className="text-xs text-faint">
-                  {TRIGGER_LABEL[r.trigger]} · {r.actions.length} action(s)
+                  {TRIGGER_LABEL[r.trigger]} · {r.actions.length} action(s){r.steers ? ` · ${r.steers} reçu(s) en direct` : ""}
                   {r.usage ? ` · ${r.usage.inputTokens + r.usage.outputTokens} tokens` : ""}
                 </div>
               </div>

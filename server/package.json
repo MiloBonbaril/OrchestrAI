@@ -6,7 +6,9 @@
     "start": "node src/index.ts",
     "dev": "node --watch src/index.ts",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "codex:schema": "codex app-server generate-ts --experimental --out codex-schema && codex app-server generate-json-schema --experimental --out codex-schema/json",
+    "demo": "ORCHESTRAI_FAKE_CODEX=1 node src/index.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -15,5 +17,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
+  },
+  "optionalDependencies": {
+    "@openai/codex": "0.156.1"
   }
 }
