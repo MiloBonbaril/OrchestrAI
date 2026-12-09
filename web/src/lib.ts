@@ -86,6 +86,8 @@ export const EVENT_KIND_LABEL: Record<RunEvent["kind"], string> = {
   command: "Commande",
   file_change: "Fichiers",
   tool: "Outil",
+  steer: "Reçu en direct",
+  plan: "Plan",
   error: "Erreur",
   info: "Info",
 };
@@ -96,7 +98,10 @@ export const EFFORT_LABEL: Record<string, string> = {
   medium: "Moyen",
   high: "Élevé",
   xhigh: "Très élevé",
+  max: "Maximal",
+  ultra: "Ultra",
 };
+export const effortLabel = (e: string) => EFFORT_LABEL[e] ?? e;
 
 const ACTION_LABEL: Record<string, string> = {
   "task.created": "a créé la tâche",
@@ -122,6 +127,8 @@ const ACTION_LABEL: Record<string, string> = {
   "approval.requested": "a demandé une approbation",
   "approval.approved": "a approuvé une demande",
   "approval.rejected": "a rejeté une demande",
+  "approval.expired": "demande expirée",
+  "agent.session_reset": "a réinitialisé la conversation Codex de l'agent",
   "agent.rate_limited": "a bloqué un réveil (limite horaire atteinte)",
   "run.finished": "a terminé une exécution",
   "run.started": "a démarré une exécution",
@@ -170,6 +177,23 @@ export function formatDuration(start: string | null, end: string | null): string
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} min ${s % 60} s`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+export function formatResetIn(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const min = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+  if (min <= 0) return "réinitialisation imminente";
+  if (min < 60) return `réinitialisé dans ${min} min`;
+  if (min < 48 * 60) return `réinitialisé dans ${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`;
+  return `réinitialisé le ${new Date(iso).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" })}`;
+}
+
+export function windowLabel(minutes: number | null): string {
+  if (!minutes) return "Fenêtre";
+  if (minutes % 10080 === 0) return minutes === 10080 ? "Hebdomadaire" : `${minutes / 10080} semaines`;
+  if (minutes % 1440 === 0) return minutes === 1440 ? "Journalier" : `${minutes / 1440} jours`;
+  if (minutes % 60 === 0) return `${minutes / 60} h`;
+  return `${minutes} min`;
 }
 
 export function formatTokens(n: number): string {

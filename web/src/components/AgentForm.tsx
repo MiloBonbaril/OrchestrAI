@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { api, type AgentInput } from "../api.ts";
-import { AVATAR_CHOICES, COLOR_CHOICES, EFFORT_LABEL, cn } from "../lib.ts";
+import { AVATAR_CHOICES, COLOR_CHOICES, EFFORT_LABEL, cn, effortLabel } from "../lib.ts";
 import { useOrg } from "../org.tsx";
-import type { Agent, ReasoningEffort } from "../types.ts";
+import { useResource } from "../hooks.ts";
+import { useSystem } from "../system.tsx";
+import type { Agent, ReasoningEffort, SessionMode } from "../types.ts";
 import { Modal } from "./Modal.tsx";
 import { AgentAvatar } from "./Participant.tsx";
 import { useToast } from "./Toast.tsx";
@@ -21,6 +23,7 @@ export interface AgentDraft {
   reasoningEffort: ReasoningEffort | "";
   heartbeatMinutes: number;
   canHire: boolean;
+  sessionMode: SessionMode;
 }
 
 export function draftFromAgent(a?: Agent, reportsTo: string | null = null): AgentDraft {
@@ -36,6 +39,7 @@ export function draftFromAgent(a?: Agent, reportsTo: string | null = null): Agen
     reasoningEffort: a?.reasoningEffort ?? "",
     heartbeatMinutes: a?.heartbeatMinutes ?? 0,
     canHire: a?.canHire ?? false,
+    sessionMode: a?.sessionMode ?? "persistent",
   };
 }
 
@@ -52,6 +56,7 @@ export function draftToPayload(d: AgentDraft): AgentInput {
     reasoningEffort: d.reasoningEffort || null,
     heartbeatMinutes: Math.max(0, Math.round(Number(d.heartbeatMinutes) || 0)),
     canHire: d.canHire,
+    sessionMode: d.sessionMode,
   };
 }
 
@@ -138,18 +143,20 @@ export function AgentFields({ draft, onChange, excludeManagers }: { draft: Agent
         <textarea className="input min-h-32 resize-y font-mono text-[13px]" value={draft.instructions} onChange={(e) => set("instructions", e.target.value)} placeholder="Tu es responsable de…" />
       </Field>
 
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="Modèle" hint="Vide = modèle par défaut de Codex">
-          <input className="input" value={draft.model} onChange={(e) => set("model", e.target.value)} placeholder="par défaut" />
-        </Field>
-        <Field label="Effort de raisonnement">
-          <select className="input" value={draft.reasoningEffort} onChange={(e) => set("reasoningEffort", e.target.value as ReasoningEffort | "")}>
-            <option value="">Par défaut</option>
-            {Object.entries(EFFORT_LABEL).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
+      <ModelFields draft={draft} set={set} />
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Mémoire de conversation"
+          hint={
+            draft.sessionMode === "persistent"
+              ? "L'agent garde le fil d'un réveil à l'autre (Codex compacte le contexte quand il déborde). Nouvelle conversation si son profil change."
+              : "Chaque réveil repart de zéro : seuls NOTES.md et le résumé des derniers réveils font le lien."
+          }
+        >
+          <select className="input" value={draft.sessionMode} onChange={(e) => set("sessionMode", e.target.value as SessionMode)}>
+            <option value="persistent">Conversation persistante</option>
+            <option value="fresh">Nouvelle conversation à chaque réveil</option>
           </select>
         </Field>
         <Field label="Heartbeat (minutes)" hint="0 = uniquement sur événement">
@@ -161,6 +168,46 @@ export function AgentFields({ draft, onChange, excludeManagers }: { draft: Agent
         <input type="checkbox" className="h-4 w-4 accent-indigo-500" checked={draft.canHire} onChange={(e) => set("canHire", e.target.checked)} />
         Peut recruter de nouveaux agents
       </label>
+    </div>
+  );
+}
+
+function ModelFields({ draft, set }: { draft: AgentDraft; set: <K extends keyof AgentDraft>(k: K, v: AgentDraft[K]) => void }) {
+  const { system } = useSystem();
+  const ready = system?.codex.state === "ready";
+  const models = useResource(() => api.codexModels(), [ready], { enabled: ready });
+  const list = models.data ?? [];
+  const known = list.find((m) => m.id === draft.model);
+  const def = list.find((m) => m.isDefault);
+  const efforts = (known ?? def)?.efforts ?? Object.keys(EFFORT_LABEL);
+  const custom = !!draft.model && !known && list.length > 0;
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="Modèle" hint={def ? `Par défaut : ${def.displayName}` : "Vide = modèle par défaut de Codex"}>
+        {list.length ? (
+          <select className="input" value={draft.model} onChange={(e) => set("model", e.target.value)}>
+            <option value="">Par défaut de Codex</option>
+            {list.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.displayName}
+              </option>
+            ))}
+            {custom && <option value={draft.model}>{draft.model} (inconnu)</option>}
+          </select>
+        ) : (
+          <input className="input" value={draft.model} onChange={(e) => set("model", e.target.value)} placeholder="par défaut" />
+        )}
+      </Field>
+      <Field label="Effort de raisonnement" hint={draft.reasoningEffort && !efforts.includes(draft.reasoningEffort) ? "Non proposé par ce modèle" : undefined}>
+        <select className="input" value={draft.reasoningEffort} onChange={(e) => set("reasoningEffort", e.target.value as ReasoningEffort | "")}>
+          <option value="">Par défaut{(known ?? def)?.defaultEffort ? ` (${effortLabel((known ?? def)!.defaultEffort!)})` : ""}</option>
+          {[...new Set([...efforts, ...(draft.reasoningEffort ? [draft.reasoningEffort] : [])])].map((k) => (
+            <option key={k} value={k}>
+              {effortLabel(k)}
+            </option>
+          ))}
+        </select>
+      </Field>
     </div>
   );
 }

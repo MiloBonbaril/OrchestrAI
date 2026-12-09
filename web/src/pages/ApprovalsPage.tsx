@@ -1,4 +1,5 @@
-import { Check, ShieldCheck, X } from "lucide-react";
+import { Link } from "react-router";
+import { Check, ShieldCheck, Terminal, X } from "lucide-react";
 import { api } from "../api.ts";
 import { Who } from "../components/Participant.tsx";
 import { useToast } from "../components/Toast.tsx";
@@ -14,7 +15,7 @@ export default function ApprovalsPage() {
   const res = useResource(() => api.listApprovals(orgId), [orgId], { live: ["approval.updated"] });
 
   const decide = async (a: Approval, ok: boolean) => {
-    const r = await toast.run(() => (ok ? api.approve(a.id) : api.reject(a.id)), ok ? "Recrutement approuvé" : "Demande rejetée");
+    const r = await toast.run(() => (ok ? api.approve(a.id) : api.reject(a.id)), ok ? (a.type === "hire" ? "Recrutement approuvé" : "Autorisation accordée") : "Demande rejetée");
     if (r) {
       res.reload();
       reloadAgents();
@@ -28,13 +29,13 @@ export default function ApprovalsPage() {
 
   return (
     <div>
-      <PageHeader title="Approbations" subtitle="Demandes de recrutement soumises par les agents au Conseil." />
+      <PageHeader title="Approbations" subtitle="Ce que les agents demandent au Conseil : recrutements, et sorties du sandbox (commande, réseau, fichiers) quand le mode « approbation du Conseil » est actif." />
       {res.loading && !res.data && <Loading />}
       {res.error && !res.data && <ErrorBox message={res.error} onRetry={res.reload} />}
       {res.data && pending.length === 0 && (
         <div className="card mb-6">
           <Empty icon={<ShieldCheck size={28} />} title="Aucune demande en attente">
-            Quand un agent demandera à recruter (et que l'approbation est requise dans les paramètres), sa demande apparaîtra ici.
+            Les demandes de recrutement (si l'approbation est requise) et les demandes de sortie du sandbox (mode « approbation du Conseil ») apparaîtront ici.
           </Empty>
         </div>
       )}
@@ -57,7 +58,69 @@ export default function ApprovalsPage() {
   );
 }
 
+function StatusChips({ a }: { a: Approval }) {
+  return (
+    <>
+      {a.status === "approved" && <Chip className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Approuvée</Chip>}
+      {a.status === "rejected" && <Chip className="bg-red-500/15 text-red-300 ring-red-500/30">Rejetée</Chip>}
+      {a.status === "expired" && <Chip className="bg-zinc-500/15 text-zinc-400 ring-zinc-500/30">Expirée</Chip>}
+    </>
+  );
+}
+
 function ApprovalCard({ a, onDecide }: { a: Approval; onDecide: (a: Approval, ok: boolean) => void }) {
+  if (a.type !== "hire") return <SandboxCard a={a} onDecide={onDecide} />;
+  return <HireCard a={a} onDecide={onDecide} />;
+}
+
+function SandboxCard({ a, onDecide }: { a: Extract<Approval, { type: "command" | "file_change" }>; onDecide: (a: Approval, ok: boolean) => void }) {
+  const { orgId, resolveText } = useOrg();
+  const p = a.payload;
+  return (
+    <div className={cn("card p-4", a.status === "pending" && "border-amber-500/30")}>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Chip className="bg-sky-500/15 text-sky-300 ring-sky-500/30">
+          <Terminal size={11} /> {a.type === "command" ? "Sortie du sandbox" : "Écriture de fichiers"}
+        </Chip>
+        <span className="text-muted">demandée par</span>
+        <Who id={a.requestedBy} />
+        <span className="text-xs text-faint" title={formatDateTime(a.createdAt)}>
+          {timeAgo(a.createdAt)}
+        </span>
+        <div className="flex-1" />
+        <StatusChips a={a} />
+      </div>
+      {p.command && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-black/40 p-3 font-mono text-[12.5px] text-emerald-200">$ {p.command}</pre>}
+      {p.paths.length > 0 && <div className="mt-2 font-mono text-xs text-muted">{p.paths.join("\n")}</div>}
+      {p.cwd && <div className="mt-1.5 text-xs text-faint">dans {p.cwd}</div>}
+      {(p.reason || a.reason) && (
+        <div className="mt-2 text-sm">
+          <span className="text-xs text-faint">Raison : </span>
+          {resolveText(p.reason || a.reason)}
+        </div>
+      )}
+      {a.status === "pending" && (
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          <span className="mr-auto text-xs text-faint">L'agent attend votre réponse ; sans décision, la demande est refusée au bout d'un moment.</span>
+          {a.runId && (
+            <Link to={`/o/${orgId}/runs/${a.runId}`} className="btn btn-ghost btn-sm">
+              Voir l'exécution
+            </Link>
+          )}
+          <button className="btn btn-danger" onClick={() => onDecide(a, false)}>
+            <X size={14} /> Refuser
+          </button>
+          <button className="btn btn-primary" onClick={() => onDecide(a, true)}>
+            <Check size={14} /> Autoriser
+          </button>
+        </div>
+      )}
+      {a.decidedAt && a.status !== "pending" && <div className="mt-2 text-xs text-faint">Décidée {timeAgo(a.decidedAt)}</div>}
+    </div>
+  );
+}
+
+function HireCard({ a, onDecide }: { a: Extract<Approval, { type: "hire" }>; onDecide: (a: Approval, ok: boolean) => void }) {
   const { agentById, resolveText } = useOrg();
   const p = a.payload;
   const manager = p.reportsTo ?? BOARD;
@@ -71,8 +134,7 @@ function ApprovalCard({ a, onDecide }: { a: Approval; onDecide: (a: Approval, ok
           {timeAgo(a.createdAt)}
         </span>
         <div className="flex-1" />
-        {a.status === "approved" && <Chip className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Approuvée</Chip>}
-        {a.status === "rejected" && <Chip className="bg-red-500/15 text-red-300 ring-red-500/30">Rejetée</Chip>}
+        <StatusChips a={a} />
       </div>
 
       <div className="mt-3 rounded-lg border border-line bg-base p-3">

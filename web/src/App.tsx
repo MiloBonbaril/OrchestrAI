@@ -5,6 +5,8 @@ import { ToastProvider } from "./components/Toast.tsx";
 import ActivityPage from "./pages/ActivityPage.tsx";
 import AgentDetail from "./pages/AgentDetail.tsx";
 import AgentsPage from "./pages/AgentsPage.tsx";
+import CodexPage from "./pages/CodexPage.tsx";
+import StandaloneCodex from "./pages/StandaloneCodex.tsx";
 import ApprovalsPage from "./pages/ApprovalsPage.tsx";
 import Dashboard from "./pages/Dashboard.tsx";
 import Home from "./pages/Home.tsx";
@@ -24,6 +26,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/new" element={<Onboarding hasOrgs />} />
+            <Route path="/codex" element={<StandaloneCodex />} />
             <Route path="/o/:orgId" element={<OrgLayout />}>
               <Route index element={<Dashboard />} />
               <Route path="organigramme" element={<OrgChartPage />} />
@@ -36,6 +39,7 @@ export default function App() {
               <Route path="messages/:a/:b" element={<MessagesPage />} />
               <Route path="activite" element={<ActivityPage />} />
               <Route path="approbations" element={<ApprovalsPage />} />
+              <Route path="codex" element={<CodexPage />} />
               <Route path="parametres" element={<SettingsPage />} />
               <Route path="*" element={<NotFound />} />
             </Route>

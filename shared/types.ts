@@ -11,7 +11,14 @@ export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
 export type AgentStatus = "idle" | "queued" | "running" | "paused" | "error";
-export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
+/** Codex reasoning effort ("low", "medium", "high", "xhigh"…). The valid values depend on the model (see CodexModel). */
+export type ReasoningEffort = string;
+
+/** How an agent's Codex conversation lives between heartbeats. */
+export type SessionMode = "persistent" | "fresh";
+
+/** What happens when an agent's sandbox needs more rights (network, writing outside its folders…). */
+export type ApprovalMode = "autonomous" | "board";
 
 export interface Org {
   id: string;
@@ -21,6 +28,8 @@ export interface Org {
   paused: boolean; // when true, no agent of this org is woken
   requireHireApproval: boolean; // agent hires need a board approval
   maxRunsPerAgentPerHour: number; // loop guard
+  networkAccess: boolean; // agents' Codex sandbox may reach the network
+  approvalMode: ApprovalMode; // "board": sandbox escalations are sent to the board; "autonomous": they are refused
   createdAt: string;
 }
 
@@ -39,9 +48,19 @@ export interface Agent {
   avatar: string; // an emoji
   color: string; // hex color
   status: AgentStatus;
+  sessionMode: SessionMode;
+  session: AgentSession | null; // current Codex conversation, if any
   lastRunAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AgentSession {
+  threadId: string;
+  contextTokens: number | null; // tokens in the model context after the last turn
+  contextWindow: number | null; // model context window size
+  turns: number; // heartbeats played in this conversation
+  startedAt: string;
 }
 
 export interface Task {
@@ -80,7 +99,7 @@ export interface Message {
   fromId: ParticipantId;
   toId: ParticipantId;
   body: string;
-  readAt: string | null; // set when the recipient agent consumed it in a run (or board opened it)
+  readAt: string | null; // set when the recipient agent received it (heartbeat prompt or live delivery), or the board opened it
   createdAt: string;
 }
 
@@ -95,6 +114,12 @@ export interface Conversation {
 export type RunTrigger = "manual" | "assignment" | "message" | "comment" | "schedule" | "approval";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
+export interface TokenUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number; // includes reasoning tokens
+}
+
 export interface Run {
   id: string;
   orgId: string;
@@ -104,31 +129,44 @@ export interface Run {
   status: RunStatus;
   summary: string | null;
   error: string | null;
-  actions: AppliedAction[];
-  usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number } | null;
+  actions: AppliedAction[]; // OrchestrAI tool calls that changed something (or were refused)
+  usage: TokenUsage | null;
+  threadId: string | null;
+  steers: number; // messages delivered to the agent while it was working
   startedAt: string | null;
   finishedAt: string | null;
   createdAt: string;
 }
 
 export interface AppliedAction {
-  type: string;
+  type: string; // tool name, e.g. "create_task"
   ok: boolean;
   detail: string; // human readable result or rejection reason
 }
+
+export type RunEventKind = "agent_message" | "reasoning" | "command" | "file_change" | "tool" | "steer" | "plan" | "error" | "info";
 
 export interface RunEvent {
   id: number;
   runId: string;
   seq: number;
-  kind: "agent_message" | "reasoning" | "command" | "file_change" | "tool" | "error" | "info";
+  kind: RunEventKind;
   text: string;
   createdAt: string;
 }
 
 export interface RunDetail extends Run {
   events: RunEvent[];
-  prompt: string;
+  prompt: string; // what the agent received at the start of this heartbeat
+  instructions: string; // the agent's standing (developer) instructions for this conversation
+}
+
+/** Live text streamed while the model writes (not persisted; the final text arrives as a RunEvent). */
+export interface RunDelta {
+  runId: string;
+  itemId: string;
+  kind: "agent_message" | "reasoning";
+  delta: string;
 }
 
 export interface Activity {
@@ -142,21 +180,37 @@ export interface Activity {
   createdAt: string;
 }
 
-export interface Approval {
+export interface HirePayload {
+  name: string;
+  role: string;
+  personality: string;
+  instructions: string;
+  reportsTo: string | null;
+}
+
+/** A sandbox escalation asked by Codex while an agent works (run a command outside the sandbox, reach the network, write elsewhere). */
+export interface SandboxPayload {
+  command: string | null;
+  cwd: string | null;
+  reason: string | null;
+  paths: string[];
+}
+
+export type Approval = {
   id: string;
   orgId: string;
-  type: "hire";
   requestedBy: string; // agent id
-  payload: { name: string; role: string; personality: string; instructions: string; reportsTo: string | null };
+  runId: string | null;
   reason: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "expired";
   createdAt: string;
   decidedAt: string | null;
-}
+} & ({ type: "hire"; payload: HirePayload } | { type: "command" | "file_change"; payload: SandboxPayload });
 
 export interface OrgStats {
   agents: number;
   running: number;
+  queued: number;
   tasksByStatus: Record<TaskStatus, number>;
   runsLast24h: number;
   failedRunsLast24h: number;
@@ -165,17 +219,70 @@ export interface OrgStats {
   tokensLast24h: number;
 }
 
+export interface RateLimitWindow {
+  usedPercent: number;
+  windowMinutes: number | null;
+  resetsAt: string | null;
+}
+
+export interface CodexRateLimits {
+  primary: RateLimitWindow | null; // usually the 5 h window
+  secondary: RateLimitWindow | null; // usually the weekly window
+  reached: string | null; // non-null when a limit is hit
+  updatedAt: string;
+}
+
+export interface CodexAccount {
+  type: "chatgpt" | "apiKey" | "other";
+  email: string | null;
+  planType: string | null;
+}
+
+export interface CodexLogin {
+  loginId: string;
+  verificationUrl: string;
+  userCode: string;
+  startedAt: string;
+  error: string | null;
+}
+
+export interface CodexStatus {
+  simulation: boolean; // ORCHESTRAI_FAKE_CODEX=1: a scripted app-server stands in for Codex
+  state: "stopped" | "starting" | "ready" | "error";
+  version: string | null;
+  command: string;
+  error: string | null;
+  account: CodexAccount | null;
+  login: CodexLogin | null; // device-code login in progress
+  rateLimits: CodexRateLimits | null;
+  blockedUntil: string | null; // usage limit reached: heartbeats wait until then
+  toolsTransport: "dynamic" | "mcp";
+}
+
+export interface CodexModel {
+  id: string;
+  displayName: string;
+  description: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
+}
+
 export interface SystemInfo {
-  codexInstalled: boolean;
-  codexVersion: string | null;
-  codexLoggedIn: boolean;
-  codexLoginDetail: string;
-  defaultModel: string | null;
+  version: string; // OrchestrAI version
+  codex: CodexStatus;
   maxConcurrentRuns: number;
+  runTimeoutMinutes: number;
+  mcpUrl: string;
+}
+
+export interface AgentMcpAccess {
+  url: string;
+  token: string;
 }
 
 // Server-sent events on GET /api/events (EventSource). Each SSE message has
-// event name "update" and a JSON body of this shape.
+// event name "update" and a JSON body of this shape. orgId "*" = global (system) events.
 export interface LiveEvent {
   type:
     | "org.updated"
@@ -187,8 +294,10 @@ export interface LiveEvent {
     | "message.created"
     | "run.updated"
     | "run.event"
+    | "run.delta"
     | "activity.created"
-    | "approval.updated";
+    | "approval.updated"
+    | "system.updated";
   orgId: string;
-  data: unknown; // the full updated entity (Org, Agent, Task, TaskComment, Message, Run, RunEvent, Activity, Approval) or {id} for deletions
+  data: unknown; // the full updated entity (Org, Agent, Task, TaskComment, Message, Run, RunEvent, RunDelta, Activity, Approval, SystemInfo) or {id} for deletions
 }

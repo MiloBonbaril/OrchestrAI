@@ -4,6 +4,7 @@ import {
   Activity as ActivityIcon,
   Check,
   ChevronsUpDown,
+  Cpu,
   KanbanSquare,
   LayoutDashboard,
   Menu,
@@ -22,6 +23,7 @@ import { api } from "../api.ts";
 import { useResource } from "../hooks.ts";
 import { useLiveConnection, useLiveStatus } from "../live.ts";
 import { OrgProvider, useOrg } from "../org.tsx";
+import { HEALTH_STYLE, SystemProvider, codexHealth, useSystem } from "../system.tsx";
 import { cn } from "../lib.ts";
 
 export const LAST_ORG_KEY = "orchestrai.lastOrg";
@@ -39,9 +41,11 @@ export function OrgLayout() {
   }, [orgId]);
   if (!orgId) return null;
   return (
-    <OrgProvider orgId={orgId} key={orgId}>
-      <Shell />
-    </OrgProvider>
+    <SystemProvider>
+      <OrgProvider orgId={orgId} key={orgId}>
+        <Shell />
+      </OrgProvider>
+    </SystemProvider>
   );
 }
 
@@ -108,8 +112,10 @@ function LiveBadge({ compact }: { compact?: boolean }) {
 
 function SidebarContent() {
   const { orgId, org, stats } = useOrg();
+  const { system } = useSystem();
+  const health = codexHealth(system);
   const base = `/o/${orgId}`;
-  const nav: { to: string; label: string; icon: typeof Users; end?: boolean; badge?: number; tone?: string }[] = [
+  const nav: { to: string; label: string; icon: typeof Users; end?: boolean; badge?: number; tone?: string; dot?: string }[] = [
     { to: base, label: "Tableau de bord", icon: LayoutDashboard, end: true },
     { to: `${base}/organigramme`, label: "Organigramme", icon: Network },
     { to: `${base}/agents`, label: "Agents", icon: Users },
@@ -117,6 +123,7 @@ function SidebarContent() {
     { to: `${base}/messages`, label: "Messages", icon: MessageSquare, badge: stats?.unreadForBoard, tone: "bg-accent text-white" },
     { to: `${base}/activite`, label: "Activité", icon: ActivityIcon },
     { to: `${base}/approbations`, label: "Approbations", icon: ShieldCheck, badge: stats?.pendingApprovals, tone: "bg-amber-500 text-black" },
+    { to: `${base}/codex`, label: "Codex", icon: Cpu, dot: HEALTH_STYLE[health].dot },
     { to: `${base}/parametres`, label: "Paramètres", icon: Settings },
   ];
   return (
@@ -138,6 +145,7 @@ function SidebarContent() {
             <n.icon size={16} className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">{n.label}</span>
             {!!n.badge && <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none", n.tone)}>{n.badge}</span>}
+            {n.dot && <span className={cn("h-2 w-2 rounded-full", n.dot)} title={HEALTH_STYLE[health].label} />}
           </NavLink>
         ))}
       </nav>

@@ -112,6 +112,10 @@ function OrgLoadError({ message }: { message: string }) {
   );
 }
 
+export function useOptionalOrg(): OrgCtx | null {
+  return useContext(Ctx);
+}
+
 export function useOrg(): OrgCtx {
   const c = useContext(Ctx);
   if (!c) throw new Error("OrgProvider manquant");
